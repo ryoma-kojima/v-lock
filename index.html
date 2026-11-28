@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>動画を再生する</title>
+  <style>
+    :root {
+      --bg: #0f1115;
+      --card: #1a1d24;
+      --text: #f3f4f6;
+      --muted: #9aa3b2;
+      --accent: #6ea8ff;
+      --accent-press: #4d8df0;
+      --danger: #ff7b7b;
+      --line: #2a2f3a;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+    }
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px 16px;
+    }
+    .wrap {
+      width: min(920px, 100%);
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      padding: 28px 24px;
+      box-shadow: 0 16px 40px rgba(0,0,0,.28);
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.25rem;
+      font-weight: 600;
+    }
+    .lead {
+      margin: 0 0 20px;
+      color: var(--muted);
+      font-size: .95rem;
+      line-height: 1.6;
+    }
+    form {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    input[type="password"] {
+      flex: 1 1 220px;
+      height: 46px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: #11141a;
+      color: var(--text);
+      padding: 0 14px;
+      font-size: 1rem;
+    }
+    input[type="password"]:focus {
+      outline: 2px solid var(--accent);
+      border-color: transparent;
+    }
+    button {
+      height: 46px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #07111f;
+      font-weight: 700;
+      font-size: 1rem;
+      padding: 0 18px;
+      cursor: pointer;
+    }
+    button:hover { background: var(--accent-press); }
+    button:disabled {
+      opacity: .6;
+      cursor: default;
+    }
+    .status {
+      min-height: 1.5em;
+      margin: 14px 0 0;
+      color: var(--muted);
+      font-size: .9rem;
+    }
+    .status.error { color: var(--danger); }
+    .bar {
+      display: none;
+      height: 8px;
+      margin-top: 12px;
+      background: #11141a;
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .bar > span {
+      display: block;
+      height: 100%;
+      width: 0;
+      background: var(--accent);
+      transition: width .15s linear;
+    }
+    .player {
+      display: none;
+      margin-top: 18px;
+    }
+    video {
+      width: 100%;
+      max-height: 80vh;
+      background: #000;
+      border-radius: 12px;
+    }
+    .note {
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: .8rem;
+    }
+  </style>
+</head>
+<body>
+  <main class="wrap">
+    <section class="card">
+      <h1>動画を再生する</h1>
+      <p class="lead">パスワードを入力すると、このブラウザ上で復号して再生します。動画ファイルは暗号化された状態で配信されます。</p>
+      <form id="gate" autocomplete="off">
+        <input id="password" type="password" name="password" placeholder="パスワード" required>
+        <button type="submit" id="submit">再生する</button>
+      </form>
+      <p class="status" id="status" aria-live="polite"></p>
+      <div class="bar" id="bar"><span id="barFill"></span></div>
+      <div class="player" id="player">
+        <video id="video" controls playsinline></video>
+        <p class="note">再生はブラウザ内だけです。正しいパスワードが必要です。</p>
+      </div>
+    </section>
+  </main>
+  <script>
+    const ENC_URL = "./video.enc";
+    const MAGIC = "VSH1";
+
+    const form = document.getElementById("gate");
+    const passwordInput = document.getElementById("password");
+    const submitBtn = document.getElementById("submit");
+    const statusEl = document.getElementById("status");
+    const bar = document.getElementById("bar");
+    const barFill = document.getElementById("barFill");
+    const player = document.getElementById("player");
+    const video = document.getElementById("video");
+
+    let objectUrl = null;
+
+    function setStatus(text, isError) {
+      statusEl.textContent = text;
+      statusEl.classList.toggle("error", !!isError);
+    }
+
+    function parseHeader(buffer) {
+      const view = new DataView(buffer);
+      const bytes = new Uint8Array(buffer);
+      const magic = new TextDecoder().decode(bytes.slice(0, 4));
+      if (magic !== MAGIC) throw new Error("bad-format");
+      const version = bytes[4];
+      if (version !== 1) throw new Error("bad-version");
+      const salt = bytes.slice(5, 21);
+      const iv = bytes.slice(21, 33);
+      const iterations = view.getUint32(33);
+      const ciphertext = bytes.slice(37);
+      return { salt, iv, iterations, ciphertext };
+    }
+
+    async function deriveKey(password, salt, iterations) {
+      const enc = new TextEncoder();
+      const material = await crypto.subtle.importKey(
+        "raw",
+        enc.encode(password),
+        "PBKDF2",
+        false,
+        ["deriveKey"]
+      );
+      return crypto.subtle.deriveKey(
+        { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+        material,
+        { name: "AES-GCM", length: 256 },
+        false,
+        ["decrypt"]
+      );
+    }
+
+    async function fetchEncrypted(onProgress) {
+      const res = await fetch(ENC_URL, { cache: "no-store" });
+      if (!res.ok) throw new Error("fetch-failed");
+      const total = Number(res.headers.get("content-length")) || 0;
+      if (!res.body || !res.body.getReader) {
+        const buf = await res.arrayBuffer();
+        onProgress(1);
+        return buf;
+      }
+      const reader = res.body.getReader();
+      const chunks = [];
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        received += value.byteLength;
+        if (total) onProgress(received / total);
+      }
+      onProgress(1);
+      const out = new Uint8Array(received);
+      let offset = 0;
+      for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return out.buffer;
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const password = passwordInput.value;
+      if (!password) return;
+      submitBtn.disabled = true;
+      player.style.display = "none";
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+        objectUrl = null;
+        video.removeAttribute("src");
+        video.load();
+      }
+      bar.style.display = "block";
+      barFill.style.width = "0%";
+      setStatus("暗号化ファイルを読み込んでいます…");
+      try {
+        const buffer = await fetchEncrypted((ratio) => {
+          barFill.style.width = Math.round(ratio * 100) + "%";
+        });
+        setStatus("復号しています…");
+        const { salt, iv, iterations, ciphertext } = parseHeader(buffer);
+        const key = await deriveKey(password, salt, iterations);
+        const plain = await crypto.subtle.decrypt(
+          { name: "AES-GCM", iv },
+          key,
+          ciphertext
+        );
+        const blob = new Blob([plain], { type: "video/mp4" });
+        objectUrl = URL.createObjectURL(blob);
+        video.src = objectUrl;
+        player.style.display = "block";
+        setStatus("再生できます。");
+        const play = video.play();
+        if (play && play.catch) play.catch(() => {});
+      } catch (err) {
+        console.warn("decrypt or load failed");
+        setStatus("パスワードが違うか、読み込みに失敗しました。", true);
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
