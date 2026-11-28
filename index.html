@@ -118,11 +118,52 @@
       background: #000;
       border-radius: 12px;
     }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .actions button, .actions a.btn {
+      height: 46px;
+      border: 0;
+      border-radius: 10px;
+      background: var(--accent);
+      color: #07111f;
+      font-weight: 700;
+      font-size: 1rem;
+      padding: 0 18px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      text-decoration: none;
+    }
+    .actions button.secondary {
+      background: #2a3344;
+      color: var(--text);
+    }
+    .actions button:disabled {
+      opacity: .6;
+      cursor: default;
+    }
     .note {
       margin-top: 10px;
       color: var(--muted);
       font-size: .8rem;
+      line-height: 1.65;
     }
+    .notice {
+      display: none;
+      margin-top: 12px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid #5a4630;
+      background: #2a2116;
+      color: #f0d9b5;
+      font-size: .85rem;
+      line-height: 1.65;
+    }
+    .notice.visible { display: block; }
   </style>
 </head>
 <body>
@@ -138,7 +179,12 @@
       <div class="bar" id="bar"><span id="barFill"></span></div>
       <div class="player" id="player">
         <video id="video" controls playsinline></video>
-        <p class="note">再生はブラウザ内だけです。正しいパスワードが必要です。</p>
+        <div class="actions">
+          <button type="button" id="downloadBtn">動画をダウンロード</button>
+          <button type="button" id="shareBtn" class="secondary" hidden>共有して保存</button>
+        </div>
+        <p class="note" id="downloadNote">元の画質の MP4（video-2026-11-28.mp4）を保存できます。YouTube へ上げる編集用です。iPhone / Android の LINE 内ブラウザでは保存できないことがあります。その場合は右上の「…」から「Safari で開く」または「ブラウザで開く」（Android は Chrome）を選んで、このページを開き直してからダウンロードしてください。</p>
+        <p class="notice" id="inAppNotice">LINE やアプリ内ブラウザでは保存できないことがあります。その場合は右上の「…」などから「Safari で開く」または「ブラウザで開く」（Android は Chrome）を選び、このページを開き直してからダウンロードしてください。</p>
       </div>
     </section>
   </main>
@@ -154,8 +200,69 @@
     const barFill = document.getElementById("barFill");
     const player = document.getElementById("player");
     const video = document.getElementById("video");
+    const downloadBtn = document.getElementById("downloadBtn");
+    const shareBtn = document.getElementById("shareBtn");
+    const inAppNotice = document.getElementById("inAppNotice");
+    const DOWNLOAD_NAME = "video-2026-11-28.mp4";
 
     let objectUrl = null;
+    let videoFile = null;
+
+    function isInAppBrowser() {
+      const ua = navigator.userAgent || "";
+      return /Line\/|FBAN|FBAV|Instagram|Twitter|FB_IAB|MicroMessenger|TikTok|musical_ly/i.test(ua);
+    }
+
+    function showInAppNoticeIfNeeded() {
+      if (isInAppBrowser()) inAppNotice.classList.add("visible");
+      else inAppNotice.classList.remove("visible");
+    }
+
+    function clearVideo() {
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+        objectUrl = null;
+      }
+      videoFile = null;
+      video.removeAttribute("src");
+      video.load();
+      shareBtn.hidden = true;
+    }
+
+    function triggerDownload(file) {
+      const url = objectUrl || URL.createObjectURL(file);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = DOWNLOAD_NAME;
+      a.rel = "noopener";
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    }
+
+    downloadBtn.addEventListener("click", () => {
+      if (!videoFile) return;
+      try {
+        triggerDownload(videoFile);
+      } catch (err) {
+        inAppNotice.classList.add("visible");
+        setStatus("このブラウザでは保存できないことがあります。Safari または Chrome で開き直してください。", true);
+      }
+    });
+
+    shareBtn.addEventListener("click", async () => {
+      if (!videoFile || !navigator.share) return;
+      try {
+        await navigator.share({
+          files: [videoFile],
+          title: DOWNLOAD_NAME
+        });
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        triggerDownload(videoFile);
+      }
+    });
 
     function setStatus(text, isError) {
       statusEl.textContent = text;
@@ -229,12 +336,7 @@
       if (!password) return;
       submitBtn.disabled = true;
       player.style.display = "none";
-      if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
-        objectUrl = null;
-        video.removeAttribute("src");
-        video.load();
-      }
+      clearVideo();
       bar.style.display = "block";
       barFill.style.width = "0%";
       setStatus("暗号化ファイルを読み込んでいます…");
@@ -251,10 +353,15 @@
           ciphertext
         );
         const blob = new Blob([plain], { type: "video/mp4" });
-        objectUrl = URL.createObjectURL(blob);
+        videoFile = new File([blob], DOWNLOAD_NAME, { type: "video/mp4" });
+        objectUrl = URL.createObjectURL(videoFile);
         video.src = objectUrl;
         player.style.display = "block";
-        setStatus("再生できます。");
+        showInAppNoticeIfNeeded();
+        if (navigator.canShare && navigator.canShare({ files: [videoFile] })) {
+          shareBtn.hidden = false;
+        }
+        setStatus("再生できます。動画をダウンロードできます。");
         const play = video.play();
         if (play && play.catch) play.catch(() => {});
       } catch (err) {
